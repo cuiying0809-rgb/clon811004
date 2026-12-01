@@ -4,7 +4,7 @@
 - .pdf .docx .xlsx .pptx .txt : 파일 그대로 올리고 카드에서 바로 열기/내려받기
 - 같은 이름의 .jpg/.png/.webp 가 있으면 카드 그림(썸네일)으로 사용
 """
-import html, json, re, shutil, datetime
+import html, json, re, shutil, datetime, subprocess, unicodedata
 from pathlib import Path
 import markdown, nh3
 from urllib.parse import quote
@@ -13,7 +13,11 @@ ROOT = Path(__file__).parent
 DOCS, DIST = ROOT / "docs", ROOT / "dist"
 cfg = json.loads((ROOT / "site.json").read_text(encoding="utf-8"))
 IMG = {".jpg", ".jpeg", ".png", ".webp"}
-FILES = {".pdf", ".docx", ".xlsx", ".pptx", ".txt"}
+FILES = {".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".csv", ".hwp", ".hwpx"}
+
+def nfc(t):
+    """Mac 의 분해형 한글(ㄱ+ㅣ…)을 완성형으로 바꿉니다."""
+    return unicodedata.normalize("NFC", t)
 esc = html.escape
 
 CSS = """
@@ -59,20 +63,31 @@ def safe_cover(name):
     """front-matter cover 는 docs/ 안의 그림 파일 이름만 받습니다(바깥 주소·경로 이동 차단)."""
     if not name or ":" in name or "/" in name or "\\" in name or name.startswith("."):
         return None
-    f = DOCS / name
-    if f.suffix.lower() in IMG and f.is_file():
-        shutil.copy(f, DIST / "files" / f.name)
-        return "files/" + quote(f.name)
+    name = nfc(name)
+    for f in DOCS.iterdir():
+        if nfc(f.name) == name and f.suffix.lower() in IMG and f.is_file():
+            out = nfc(f.name)
+            shutil.copy(f, DIST / "files" / out)
+            return "files/" + quote(out)
     return None
 
 def mdate(p):
-    return datetime.date.fromtimestamp(p.stat().st_mtime).isoformat()
+    """올린 날짜(git 기록)를 우선 쓰고, 없으면 파일 수정 시각을 씁니다. (날짜, 정렬용 시각)"""
+    try:
+        t = subprocess.run(["git", "log", "-1", "--format=%cI", "--", str(p)], cwd=ROOT,
+                           capture_output=True, text=True, timeout=20).stdout.strip()
+        if t:
+            return t[:10], t
+    except Exception:
+        pass
+    d = datetime.datetime.fromtimestamp(p.stat().st_mtime)
+    return d.date().isoformat(), d.isoformat()
 
 def layout(title, content, depth=0):
     pre = "../" * depth
     menu = "".join(f'<a href="{pre}{esc(m["href"])}">{esc(m["name"])}</a>' for m in cfg["menu"])
     search = '<input id="q" placeholder="검색" aria-label="검색">' if depth == 0 else ""
-    js = """<script>const q=document.getElementById('q');if(q)q.addEventListener('input',()=>{const v=q.value.toLowerCase();
+    js = """<script>const q=document.getElementById('q');if(q)q.addEventListener('input',()=>{const v=q.value.normalize('NFC').toLowerCase();
 document.querySelectorAll('.card').forEach(c=>c.classList.toggle('hide',!c.dataset.s.includes(v)))})</script>"""
     return f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>
@@ -86,30 +101,34 @@ def main():
     (DIST / "posts").mkdir(parents=True); (DIST / "files").mkdir()
     (DIST / "style.css").write_text(CSS, encoding="utf-8")
     DOCS.mkdir(exist_ok=True)
-    imgs = {p.stem: p for p in DOCS.iterdir() if p.suffix.lower() in IMG}
+    imgs = {nfc(p.stem): p for p in DOCS.iterdir() if p.suffix.lower() in IMG}
     items = []
     for p in sorted(DOCS.iterdir()):
         ext = p.suffix.lower()
         cover = None
-        if (ext == ".md" or ext in FILES) and p.stem in imgs:
-            shutil.copy(imgs[p.stem], DIST / "files" / imgs[p.stem].name)
-            cover = "files/" + quote(imgs[p.stem].name)
+        stem = nfc(p.stem)
+        if (ext == ".md" or ext in FILES) and stem in imgs:
+            iname = nfc(imgs[stem].name)
+            shutil.copy(imgs[stem], DIST / "files" / iname)
+            cover = "files/" + quote(iname)
         if ext == ".md":
             meta, body = parse_md(p.read_text(encoding="utf-8"))
-            title = meta.get("title") or p.stem
-            date = meta.get("date") or mdate(p)
-            slug = re.sub(r"[^\w\-]+", "-", p.stem).strip("-") or "post"
+            title = nfc(meta.get("title") or stem)
+            date, when = (meta["date"], meta["date"]) if meta.get("date") else mdate(p)
+            slug = re.sub(r"[^\w\-]+", "-", stem).strip("-") or "post"
             while (DIST / "posts" / f"{slug}.html").exists(): slug += "-2"
             (DIST / "posts" / f"{slug}.html").write_text(layout(title,
                 f'<article><h1>{esc(title)}</h1><p class="meta">{esc(date)}</p>'
                 + safe_html(markdown.markdown(body, extensions=["extra", "fenced_code", "toc"])) + "</article>", 1), encoding="utf-8")
-            items.append(dict(title=title, date=date, href=f"posts/{quote(slug)}.html", tag="글",
-                              summary=meta.get("summary", ""), cover=safe_cover(meta.get("cover")) or cover))
+            items.append(dict(title=title, date=date, when=when, href=f"posts/{quote(slug)}.html", tag="글",
+                              summary=nfc(meta.get("summary", "")), cover=safe_cover(meta.get("cover")) or cover))
         elif ext in FILES:
-            shutil.copy(p, DIST / "files" / p.name)
-            items.append(dict(title=p.stem, date=mdate(p), href="files/" + quote(p.name),
+            fname = nfc(p.name)
+            shutil.copy(p, DIST / "files" / fname)
+            date, when = mdate(p)
+            items.append(dict(title=stem, date=date, when=when, href="files/" + quote(fname),
                               tag=ext[1:].upper(), summary="", cover=cover))
-    items.sort(key=lambda x: x["date"], reverse=True)
+    items.sort(key=lambda x: x["when"], reverse=True)
     cards = []
     for it in items:
         thumb = (f'<img src="{esc(it["cover"])}" alt="" loading="lazy">' if it["cover"]
