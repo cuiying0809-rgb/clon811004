@@ -64,10 +64,17 @@ def safe_html(h):
 import hashlib
 
 WARN = []   # 건너뛴 파일·주의 사항(빌드 끝에 한꺼번에 알려 줍니다)
+def one_line(msg):
+    """파일 이름에 줄바꿈·'::' 가 있어도 Actions 명령으로 읽히지 않게 한 줄로 만듭니다."""
+    msg = re.sub(r"[\r\n\u2028\u2029\x00-\x1f]+", " ", str(msg))
+    return msg.replace("::", ": :")
+
 def warn(msg):
+    msg = one_line(msg)
     WARN.append(msg); print("주의:", msg)
     if os.environ.get("GITHUB_ACTIONS"):
-        print(f"::warning title=문서 확인 필요::{msg}")
+        safe = msg.replace("%", "%25")
+        print(f"::warning title=문서 확인 필요::{safe}")
 
 OUT = {}    # 원본 파일 경로 → dist/files 안 이름
 NAMES = {}  # nfc(원본 이름) → dist/files 안 이름 (글 속 링크 연결용)
@@ -89,6 +96,8 @@ def put(src):
 COMMON_S = set("的一是不了在人有我他这中大来上国个到说们为子和你地出道也时年得就那要下以生会自着去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面公同三已老从动两长知民样现分将外但身些与高意进把法此实回二理美点月明其种声全工话儿者向情部正名定女问力机给等几很业最间新什写相应关世界容内今")
 COMMON_T = set("的一是不了在人有我他們中大來上國個到說為子和你地出道也時年得就那要下以生會自著去之過家學對可她裡後小麼心多天而能好都然沒日於起還發成事只作當想看文無開手十用主行方又如前所本見經頭面公同三已老從動兩長知民樣現分將外但身些與高意進把法此實回二理美點月明其種聲全工話兒者向情部正名定女問力機給等幾很業最間新什寫相應關世界容內今體繁")
 
+COMMON_S |= set("购物清单学习软件电脑工作生活系统管理数据网络公司产品服务市场经济社会发展问题研究方法技术信息开发使用提供需要通过进行可以已经重要主要不同相关实现支持内容文章笔记计划目标总结报告项目资料文件图片视频音乐游戏朋友家庭孩子老师同学医院学校银行时间今天明天昨天早晚午春夏秋冬东南北左右后外低短快慢少旧坏吃喝买卖钱书读写听说看问答爱喜欢谢请对不起再见欢迎祝福平安神圣经爷耶稣基督教会信仰祷告赞美")
+COMMON_T |= set("購物清單學習軟體電腦工作生活系統管理數據網絡公司產品服務市場經濟社會發展問題研究方法技術資訊開發使用提供需要通過進行可以已經重要主要不同相關實現支持內容文章筆記計劃目標總結報告項目資料文件圖片影片音樂遊戲朋友家庭孩子老師同學醫院學校銀行時間今天明天昨天早晚午春夏秋冬東南北左右後外低短快慢少舊壞吃喝買賣錢書讀寫聽說看問答愛喜歡謝請對不起再見歡迎祝福平安神聖經爺耶穌基督教會信仰禱告讚美")
 COMMON_K = set("이다의에는가를은로한하고도시지서기자대인그들나수것있어보리사아면과전정제공주여일년선상경부소동고만데중국위성유행원용문장재세개발신조간관계목록말씀오늘안녕요라마바차카타파거너러머버우유으오구누두루무스추쿠투푸후해게네레메베페헤내래매배새애채캐태패론본분산생석소속송식신실심악알암압액야약양언얼업연열영예온올와완왕외운울음응임입작잔잠저적절점존종좌죄죽준즉증직진질집착참창처천철첨청체초총최축출충취측치친칠침택토통특판팔편평포표품풍피필학할함합항행향허현형혜호혼홍화확환활황회획효후훈휴흑흥희")
 
 def _score(text, enc):
@@ -97,6 +106,8 @@ def _score(text, enc):
     if not letters: return 0.0
     n = len(letters)
     if enc == "cp949":
+        hangul = sum(0xAC00 <= ord(c) <= 0xD7A3 for c in letters) / n
+        if hangul < 0.9: return 0.0          # 한국어 글은 거의 전부 한글(한자 몇 개만 섞임)
         return sum(c in COMMON_K for c in letters) / n
     if enc == "gb18030":
         return sum(c in COMMON_S for c in letters) / n
@@ -110,6 +121,20 @@ def _score(text, enc):
         return (kana + 0.3 * kanji) / n
     return 0.0
 
+def _scores(raw):
+    out = {}
+    for enc in ("cp949", "gb18030", "big5", "shift_jis"):
+        try:
+            out[enc] = _score(raw.decode(enc), enc)
+        except UnicodeDecodeError:
+            pass
+    return out
+
+def _odd_utf8(text):
+    """짧은 중국어(GBK)가 우연히 올바른 UTF-8 이라 키릴·그리스 글자로 읽힌 경우를 알아봅니다."""
+    letters = [c for c in text if unicodedata.category(c).startswith("L")]
+    return 0 < len(letters) <= 8 and all(0x0370 <= ord(c) <= 0x04FF or 0x00C0 <= ord(c) <= 0x02AF for c in letters)
+
 def read_text_any(p):
     """글(.md)을 읽습니다. UTF-8 우선, 아니면 UTF-16·CP949·GBK·Big5·Shift-JIS 중 글자가 가장 그럴듯한 것을 고릅니다.
     판별이 안 되면 깨진 글을 공개하지 않도록 오류를 내서 그 글을 건너뜁니다."""
@@ -120,18 +145,21 @@ def read_text_any(p):
         enc = "utf-16-le" if raw[1::2].count(b"\x00") > raw[0::2].count(b"\x00") else "utf-16-be"
         return raw.decode(enc)
     try:
-        return raw.decode("utf-8-sig")
+        text = raw.decode("utf-8-sig")
+        if _odd_utf8(text) and len(raw) < 80:
+            sc = _scores(raw)
+            alt = max(sc.items(), key=lambda kv: kv[1]) if sc else (None, 0.0)
+            if alt[0] and alt[1] >= 0.6:
+                warn(f"{nfc(p.name)}: 짧은 글이라 UTF-8 이 아니라 {alt[0]} 로 읽었습니다. UTF-8 로 저장하는 것을 권합니다")
+                return raw.decode(alt[0])
+        return text
     except UnicodeDecodeError:
         pass
-    best, best_enc = 0.0, None
-    for enc in ("cp949", "gb18030", "big5", "shift_jis"):
-        try:
-            t = raw.decode(enc)
-        except UnicodeDecodeError:
-            continue
-        sc = _score(t, enc)
-        if sc > best: best, best_enc = sc, enc
-    if best_enc and best >= 0.25:
+    scores = _scores(raw)
+    best_enc, best = (max(scores.items(), key=lambda kv: kv[1]) if scores else (None, 0.0))
+    others = sorted((v for k, v in scores.items() if k != best_enc), reverse=True)
+    second = others[0] if others else 0.0
+    if best_enc and best >= 0.3 and best - second >= 0.15:
         warn(f"{nfc(p.name)}: UTF-8 이 아니라 {best_enc} 로 읽었습니다(확신 {best:.0%}). 글 모양이 이상하면 UTF-8 로 다시 저장해 주세요")
         return raw.decode(best_enc)
     raise ValueError("글자 형식(인코딩)을 알 수 없어 깨진 글을 공개하지 않으려고 건너뜀 — UTF-8 로 저장해 다시 올려 주세요")
@@ -192,6 +220,7 @@ def slug_of(p):
         clean = (clean + "-" if clean else "post-") + hashlib.sha1(full.encode("utf-8")).hexdigest()[:6]
     return clean
 
+POSTS = {}   # nfc(원본 이름).casefold() → 글 주소 이름
 ATTR = re.compile(r'\b(href|src)="([^"]*)"')
 def link_files(page_html):
     """글 속 상대 링크(그림·문서 이름)를 dist/files 의 실제 파일로 연결합니다. 코드 블록 글자는 링크가 아니라 건드리지 않습니다."""
@@ -203,7 +232,10 @@ def link_files(page_html):
         path, sep, frag = val.partition("#")
         path = path.split("?")[0]
         if path.startswith("./"): path = path[2:]
-        name = lower.get(nfc(unquote(path)).casefold())
+        key = nfc(unquote(path)).casefold()
+        if key in POSTS:
+            return f'{m.group(1)}="{html.escape(quote(POSTS[key]) + ".html")}{sep}{html.escape(frag)}"'
+        name = lower.get(key)
         if not name: return m.group(0)
         return f'{m.group(1)}="{html.escape("../files/" + quote(name))}{sep}{html.escape(frag)}"'
     return ATTR.sub(fix, page_html)
@@ -237,7 +269,7 @@ document.querySelectorAll('.card').forEach(c=>c.classList.toggle('hide',!c.datas
 
 def main():
     for d in (WARN, ): d.clear()
-    OUT.clear(); NAMES.clear(); TAKEN.clear(); COVER_USED.clear()
+    OUT.clear(); NAMES.clear(); TAKEN.clear(); COVER_USED.clear(); POSTS.clear()
     if DIST.exists(): shutil.rmtree(DIST)
     (DIST / "posts").mkdir(parents=True); (DIST / "files").mkdir()
     (DIST / "style.css").write_text(CSS, encoding="utf-8")
@@ -246,7 +278,7 @@ def main():
     entries = []
     for p in sorted(DOCS.iterdir(), key=lambda q: nfc(q.name)):
         ext = p.suffix.lower()
-        if nfc(p.name).startswith(("~$", ".~lock.")) or nfc(p.name) in (".DS_Store", "Thumbs.db", "desktop.ini"):
+        if nfc(p.name).startswith(("~$", ".~lock.", "._")) or nfc(p.name) in (".DS_Store", "Thumbs.db", "desktop.ini"):
             continue                                  # 워드·편집기·운영체제가 만드는 임시 파일
         if p.is_symlink() or not p.is_file():
             warn(f"{nfc(p.name)}: 폴더·바로가기라 건너뜀(docs 바로 아래의 파일만 올라갑니다)"); continue
@@ -257,6 +289,8 @@ def main():
     # 2) 파일을 먼저 모두 복사해 두면 글 속 링크·그림이 어디서든 연결됩니다
     for p in entries:
         if p.suffix.lower() != ".md": put(p)
+    for p in entries:
+        if p.suffix.lower() == ".md": POSTS[nfc(p.name).casefold()] = slug_of(p)
     imgs = {}
     for p in entries:
         if p.suffix.lower() in IMG: imgs.setdefault(nfc(p.stem), p)
@@ -275,14 +309,16 @@ def main():
                 else:
                     if d: warn(f"{nfc(p.name)}: date 값 '{d}' 이 날짜 형식이 아니라 올린 날짜를 씁니다")
                     date, when = mdate(p)
+                used2 = []
+                chosen = safe_cover(meta.get("cover"), used2)
                 slug = slug_of(p)
                 while (DIST / "posts" / f"{slug}.html").exists(): slug += "-2"
                 (DIST / "posts" / f"{slug}.html").write_text(layout(title,
                     f'<article><h1>{esc(title)}</h1><p class="meta">{esc(date)}</p>'
-                    + link_files(safe_html(markdown.markdown(body, extensions=["extra", "fenced_code", "toc"]))) + "</article>", 1), encoding="utf-8")
+                    + link_files(safe_html(markdown.markdown(body, extensions=["extra", "fenced_code", "toc"], extension_configs={"toc": {"slugify": lambda v, sep: re.sub(r"[^\w\-]+", sep, v).strip(sep)}}))) + "</article>", 1), encoding="utf-8")
                 items.append(dict(title=title, date=date, when=when, href=f"posts/{quote(slug)}.html", tag="글",
-                                  summary=clean_value(meta.get("summary")), cover=safe_cover(meta.get("cover"), used) or cover))
-                COVER_USED.update(used)
+                                  summary=clean_value(meta.get("summary")), cover=chosen or cover))
+                COVER_USED.update(used2 if chosen else used)
             elif ext in FILES:
                 date, when = mdate(p)
                 items.append(dict(title=stem, date=date, when=when, href="files/" + quote(OUT[p]),

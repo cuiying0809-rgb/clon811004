@@ -88,6 +88,17 @@ mk("F-punct", "(주)회사.pdf"); mk("F-punct", "“인용”.pdf"); GLYPH["(주
 (D / "고아.md").write_bytes(b"\xff\xfe\x00"); (D / "고아.jpg").write_bytes(b"\xff\xd8orphan")   # 망가진 글 + 같은 이름 그림
 md("A.md", "대문자 확장자 글 소문자"); (D / "a.MD").write_text("대문자 확장자 글 대문자", encoding="utf-8")
 
+# ---- G. 3차 독립 시험에서 찾은 문제 ----
+md("짧은gbk.md", "购物清单\n", enc="gb18030")
+md("짧은big5.md", "學習筆記\n", enc="big5")
+md("짧은gbk2.md", "学习\n", enc="gb18030")                         # 우연히 올바른 UTF-8 이 되는 짧은 GBK
+mk("G-inj", "x\n::error title=가짜::INJECTED\n::add-mask::secret.zip", card=False)   # 파일 이름으로 Actions 명령 주입 시도
+mk("G-appledouble", "._real.pdf", card=False)
+md("글A.md", "---\ntitle: 글A\n---\n[다른글](글B.md)\n\n## 소개\n\n[목차](#소개)")
+md("글B.md", "---\ntitle: 글B\n---\n본문 B")
+md("표지바꿈.md", "---\ntitle: 표지바꿈\ncover: 다른그림.png\n---\nx")
+(D / "표지바꿈.png").write_bytes(b"\x89PNG-orig"); (D / "다른그림.png").write_bytes(b"\x89PNG-other")
+
 # git 저장소로 만들어 '올린 날짜' 경로까지 시험
 env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
            GIT_AUTHOR_DATE="2020-01-02T03:04:05", GIT_COMMITTER_DATE="2020-01-02T03:04:05")
@@ -122,8 +133,8 @@ else:
         hit = bodies.get(data, [])
         check(cid, bool(hit) and all(s == 200 for s in hit), f"{name[:18]}… 링크 {len(hit)}개 열림")
     # 카드 수(정확히)
-    EXPECT_POSTS = 28   # 시험 입력의 글(.md) 중 올라가야 하는 개수(알수없음.md·고아.md 는 건너뜀)
-    EXPECT_IMG = 5      # 그림 카드: 짝없는그림, 두장.jpg, 두장.png, 사진.png, 고아.jpg (짝이 있는 封面·쌍·표지그림 제외)
+    EXPECT_POSTS = 34   # 시험 입력의 글(.md) 중 올라가야 하는 개수(알수없음.md·고아.md 는 건너뜀)
+    EXPECT_IMG = 6      # 그림 카드: 짝없는그림, 두장.jpg, 두장.png, 사진.png, 고아.jpg (짝이 있는 封面·쌍·표지그림 제외)
     n_img_cards = sum(1 for c in cards if c[4] == "그림"); n_post = sum(1 for c in cards if c[4] == "글")
     check("D5a", n_post == EXPECT_POSTS, f"글 카드 {n_post}개(기대 {EXPECT_POSTS})")
     check("D5b", n_img_cards == EXPECT_IMG, f"그림 카드 {n_img_cards}개(기대 {EXPECT_IMG}): " + ", ".join(sorted(U(c[3]) for c in cards if c[4] == "그림")))
@@ -222,6 +233,28 @@ else:
         for fn, data in files.items(): (t2 / "docs" / fn).write_bytes(data)
         rc = subprocess.run([sys.executable, "build.py"], cwd=t2, capture_output=True, text=True).returncode
         check("F13-" + name, rc == want, f"종료코드 {rc}(기대 {want})")
+    # G 새 항목
+    def art_of(title):
+        """제목(파일 이름) 부분을 뺀 본문만 돌려줍니다."""
+        h = next((c[0] for c in cards if U(c[3]) == title and c[4] == "글"), None)
+        return re.sub(r'<h1>.*?</h1>|<p class="meta">.*?</p>', "", arts.get(h, ""), flags=re.S) if h else ""
+    check("G1", "购物清单" in art_of("짧은gbk") and not re.search(r"[가-힣]", art_of("짧은gbk")), "짧은 GBK(购物清单)가 한글로 깨지지 않음")
+    check("G2", "學習筆記" in art_of("짧은big5") and not re.search(r"[가-힣]", art_of("짧은big5")), "짧은 Big5(學習筆記)가 한글로 깨지지 않음")
+    g3 = art_of("짧은gbk2")
+    check("G3", "学习" in g3 and not re.search(r"[\u0370-\u04FF]", g3), "짧은 GBK(学习)가 키릴·그리스 글자로 깨지지 않음")
+    env = dict(os.environ, GITHUB_ACTIONS="true")
+    r3 = subprocess.run([sys.executable, "build.py"], cwd=T, capture_output=True, text=True, env=env)
+    cmds = [ln for ln in r3.stdout.splitlines() if ln.startswith("::")]
+    check("G4", bool(cmds) and all(ln.startswith("::warning ") for ln in cmds) and not any(("::error" in ln or "::add-mask" in ln) for ln in r3.stdout.splitlines()), f"Actions 명령 {len(cmds)}줄 모두 warning, 주입 없음")
+    check("G5", "._real.pdf" not in files_out and not any(U(c[3]).startswith("._") for c in cards), "맥 보조 파일(._) 제외")
+    ga = next((c[0] for c in cards if U(c[3]) == "글A" and c[4] == "글"), None)
+    la = arts.get(ga, "")
+    m = re.search(r'href="([^"#]*)"[^>]*>다른글', la)
+    check("G6", bool(m and ga) and fetch(m.group(1), urljoin(base, ga))[0] == 200, "글끼리 링크가 열림")
+    check("G7", 'id="소개"' in la and 'href="#소개"' in la, "한글 제목 목차 링크(#소개)")
+    from urllib.parse import unquote as _uq
+    cv = next((c for c in cards if U(c[3]) == "표지바꿈" and c[4] == "글"), None)
+    check("G8", bool(cv) and "다른그림" in nfc(_uq(re.search(r'src="([^"]*)"', cv[2]).group(1))) and any(U(c[3]) == "표지바꿈" and c[4] == "그림" for c in cards), "cover: 로 다른 그림을 고르면 원래 그림은 그림 카드로 남음")
     srv.shutdown()
     json.dump({"dist": str(dist)}, open(T / "t.json", "w"))
 
