@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - name: 파일 이름·형식 자동 시험 (한글·중국어·키릴 등 76항목, 실패하면 배포를 멈춤)
+      - name: 파일 이름·형식 자동 시험 (한글·중국어·키릴 등 100항목 이상, 실패하면 배포를 멈춤)
         run: python tests/upload_filename_test.py .
         timeout-minutes: 5
       - run: python build.py

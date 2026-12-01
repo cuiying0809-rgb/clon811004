@@ -5,7 +5,7 @@
 - .jpg .png .webp : 같은 이름의 문서가 있으면 카드 그림, 없으면 그림 카드
 - 같은 이름의 .jpg/.png/.webp 가 있으면 카드 그림(썸네일)으로 사용
 """
-import html, json, re, shutil, datetime, subprocess, unicodedata
+import html, json, os, re, shutil, sys, datetime, subprocess, unicodedata
 from pathlib import Path
 import markdown, nh3
 from urllib.parse import quote
@@ -47,7 +47,7 @@ footer{text-align:center;color:var(--muted);padding:30px 0}.hide{display:none}
 
 def parse_md(text):
     meta, body = {}, text
-    m = re.match(r"^---\s*\n(.*?)\n---\s*\n", text, re.S)
+    m = re.match(r"^\s*---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)", text, re.S)
     if m:
         for line in m.group(1).splitlines():
             if ":" in line:
@@ -66,6 +66,8 @@ import hashlib
 WARN = []   # 건너뛴 파일·주의 사항(빌드 끝에 한꺼번에 알려 줍니다)
 def warn(msg):
     WARN.append(msg); print("주의:", msg)
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::warning title=문서 확인 필요::{msg}")
 
 OUT = {}    # 원본 파일 경로 → dist/files 안 이름
 NAMES = {}  # nfc(원본 이름) → dist/files 안 이름 (글 속 링크 연결용)
@@ -84,27 +86,61 @@ def put(src):
     shutil.copy(src, DIST / "files" / out)
     return out
 
+COMMON_S = set("的一是不了在人有我他这中大来上国个到说们为子和你地出道也时年得就那要下以生会自着去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面公同三已老从动两长知民样现分将外但身些与高意进把法此实回二理美点月明其种声全工话儿者向情部正名定女问力机给等几很业最间新什写相应关世界容内今")
+COMMON_T = set("的一是不了在人有我他們中大來上國個到說為子和你地出道也時年得就那要下以生會自著去之過家學對可她裡後小麼心多天而能好都然沒日於起還發成事只作當想看文無開手十用主行方又如前所本見經頭面公同三已老從動兩長知民樣現分將外但身些與高意進把法此實回二理美點月明其種聲全工話兒者向情部正名定女問力機給等幾很業最間新什寫相應關世界容內今體繁")
+
+COMMON_K = set("이다의에는가를은로한하고도시지서기자대인그들나수것있어보리사아면과전정제공주여일년선상경부소동고만데중국위성유행원용문장재세개발신조간관계목록말씀오늘안녕요라마바차카타파거너러머버우유으오구누두루무스추쿠투푸후해게네레메베페헤내래매배새애채캐태패론본분산생석소속송식신실심악알암압액야약양언얼업연열영예온올와완왕외운울음응임입작잔잠저적절점존종좌죄죽준즉증직진질집착참창처천철첨청체초총최축출충취측치친칠침택토통특판팔편평포표품풍피필학할함합항행향허현형혜호혼홍화확환활황회획효후훈휴흑흥희")
+
+def _score(text, enc):
+    """그 인코딩으로 읽었을 때 글자가 그 나라 글처럼 보이는 정도(0~1)."""
+    letters = [c for c in text if ord(c) > 127 and unicodedata.category(c).startswith("L")]
+    if not letters: return 0.0
+    n = len(letters)
+    if enc == "cp949":
+        return sum(c in COMMON_K for c in letters) / n
+    if enc == "gb18030":
+        return sum(c in COMMON_S for c in letters) / n
+    if enc == "big5":
+        return sum(c in COMMON_T for c in letters) / n
+    if enc == "shift_jis":
+        half = sum(0xFF61 <= ord(c) <= 0xFF9F for c in letters)
+        if half / n > 0.2: return 0.0
+        kana = sum(0x3040 <= ord(c) <= 0x30FF for c in letters)
+        kanji = sum(c in COMMON_S or c in COMMON_T for c in letters)
+        return (kana + 0.3 * kanji) / n
+    return 0.0
+
 def read_text_any(p):
-    """글(.md)을 여러 인코딩으로 읽습니다(UTF-8·BOM·UTF-16·GBK·Big5·CP949 순)."""
+    """글(.md)을 읽습니다. UTF-8 우선, 아니면 UTF-16·CP949·GBK·Big5·Shift-JIS 중 글자가 가장 그럴듯한 것을 고릅니다.
+    판별이 안 되면 깨진 글을 공개하지 않도록 오류를 내서 그 글을 건너뜁니다."""
     raw = p.read_bytes()
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return raw.decode("utf-16")
-    for enc in ("utf-8-sig", "gb18030", "big5", "cp949"):
+    if raw.count(b"\x00") > len(raw) // 4:          # BOM 없는 UTF-16
+        enc = "utf-16-le" if raw[1::2].count(b"\x00") > raw[0::2].count(b"\x00") else "utf-16-be"
+        return raw.decode(enc)
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    best, best_enc = 0.0, None
+    for enc in ("cp949", "gb18030", "big5", "shift_jis"):
         try:
-            text = raw.decode(enc)
-            if enc != "utf-8-sig":
-                warn(f"{nfc(p.name)}: UTF-8 이 아니라 {enc} 로 읽었습니다. UTF-8 로 저장하는 것을 권합니다")
-            return text
+            t = raw.decode(enc)
         except UnicodeDecodeError:
-            pass
-    warn(f"{nfc(p.name)}: 글자 형식을 알 수 없어 깨진 글자가 있을 수 있습니다")
-    return raw.decode("utf-8", errors="replace")
+            continue
+        sc = _score(t, enc)
+        if sc > best: best, best_enc = sc, enc
+    if best_enc and best >= 0.25:
+        warn(f"{nfc(p.name)}: UTF-8 이 아니라 {best_enc} 로 읽었습니다(확신 {best:.0%}). 글 모양이 이상하면 UTF-8 로 다시 저장해 주세요")
+        return raw.decode(best_enc)
+    raise ValueError("글자 형식(인코딩)을 알 수 없어 깨진 글을 공개하지 않으려고 건너뜀 — UTF-8 로 저장해 다시 올려 주세요")
 
 def first_glyph(t):
     """카드 그림칸에 쓸 첫 '보이는 글자 한 개'(이모지·국기·결합 문자까지 한 덩어리로)."""
     t = nfc(t)
     i = 0
-    while i < len(t) and unicodedata.category(t[i]) in ("Cf", "Cc", "Zs", "Zl", "Zp", "Mn", "Me"):
+    while i < len(t) and unicodedata.category(t[i]) in ("Cf", "Cc", "Zs", "Zl", "Zp", "Mn", "Me", "Ps", "Pi", "Po", "Pd", "Pc"):
         i += 1
     if i >= len(t): return "·"
     j = i + 1
@@ -114,6 +150,8 @@ def first_glyph(t):
         c = t[j]
         if unicodedata.category(c) in ("Mn", "Me", "Mc") or c in "︎️" or 0x1F3FB <= ord(c) <= 0x1F3FF:
             j += 1                               # 결합 문자·이모지 꾸밈
+        elif 0xE0020 <= ord(c) <= 0xE007F:
+            j += 1                               # 영국·스코틀랜드 국기의 태그 문자
         elif c == "‍" and j + 1 < len(t):
             j += 2                               # 이모지 이어붙이기(가족 등)
         else:
@@ -125,6 +163,7 @@ def clean_value(v):
 
 def valid_date(v):
     try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v): return False
         datetime.date.fromisoformat(v); return True
     except Exception:
         return False
@@ -141,32 +180,42 @@ def mdate(p):
     d = datetime.datetime.fromtimestamp(p.stat().st_mtime)
     return d.date().isoformat(), d.isoformat()
 
-def slug_of(stem):
-    """글 주소는 그 글의 이름만으로 정해집니다(다른 파일이 늘어도 바뀌지 않음)."""
-    s = re.sub(r"[^\w\-]+", "-", stem).strip("-")
-    if not s or s != stem:
-        s = (s + "-" if s else "post-") + hashlib.sha1(stem.encode("utf-8")).hexdigest()[:6]
-    return s
+def slug_of(p):
+    """글 주소는 그 글의 이름만으로 정해집니다(다른 파일이 늘어도 바뀌지 않음). 너무 길면 줄이고 해시를 붙입니다."""
+    stem, full = nfc(p.stem), nfc(p.name)
+    clean = re.sub(r"[^\w\-]+", "-", stem).strip("-")
+    lossy = (not clean) or clean != stem or p.suffix != ".md"
+    if len(clean.encode("utf-8")) > 100:
+        while len(clean.encode("utf-8")) > 100: clean = clean[:-1]
+        lossy = True
+    if lossy:
+        clean = (clean + "-" if clean else "post-") + hashlib.sha1(full.encode("utf-8")).hexdigest()[:6]
+    return clean
 
-REL = re.compile(r"(!?\[[^\]]*\]\()([^)\s]+)(\))")
-def link_files(body):
-    """글 속 상대 링크(그림·문서 이름)를 dist/files 의 실제 파일로 연결합니다."""
+ATTR = re.compile(r'\b(href|src)="([^"]*)"')
+def link_files(page_html):
+    """글 속 상대 링크(그림·문서 이름)를 dist/files 의 실제 파일로 연결합니다. 코드 블록 글자는 링크가 아니라 건드리지 않습니다."""
+    from urllib.parse import unquote
+    lower = {k.casefold(): v for k, v in NAMES.items()}
     def fix(m):
-        target = m.group(2)
-        if re.match(r"^([a-z][a-z0-9+.\-]*:|/|#|\.\./)", target, re.I): return m.group(0)
-        from urllib.parse import unquote
-        name = NAMES.get(nfc(unquote(target)))
-        return f"{m.group(1)}../files/{quote(name)}{m.group(3)}" if name else m.group(0)
-    return REL.sub(fix, body)
+        val = html.unescape(m.group(2))
+        if re.match(r"^([a-z][a-z0-9+.\-]*:|/|#|\.\./)", val, re.I): return m.group(0)
+        path, sep, frag = val.partition("#")
+        path = path.split("?")[0]
+        if path.startswith("./"): path = path[2:]
+        name = lower.get(nfc(unquote(path)).casefold())
+        if not name: return m.group(0)
+        return f'{m.group(1)}="{html.escape("../files/" + quote(name))}{sep}{html.escape(frag)}"'
+    return ATTR.sub(fix, page_html)
 
-def safe_cover(name):
+def safe_cover(name, used=None):
     """front-matter cover 는 docs/ 안의 그림 파일 이름만 받습니다(바깥 주소·경로 이동 차단)."""
     name = clean_value(name)
     if not name or ":" in name or "/" in name or "\\" in name or name.startswith("."):
         return None
     for f in DOCS.iterdir():
         if nfc(f.name) == name and f.suffix.lower() in IMG and f.is_file() and not f.is_symlink():
-            COVER_USED.add(f)
+            if used is not None: used.append(f)
             return "files/" + quote(put(f))
     return None
 
@@ -197,6 +246,8 @@ def main():
     entries = []
     for p in sorted(DOCS.iterdir(), key=lambda q: nfc(q.name)):
         ext = p.suffix.lower()
+        if nfc(p.name).startswith(("~$", ".~lock.")) or nfc(p.name) in (".DS_Store", "Thumbs.db", "desktop.ini"):
+            continue                                  # 워드·편집기·운영체제가 만드는 임시 파일
         if p.is_symlink() or not p.is_file():
             warn(f"{nfc(p.name)}: 폴더·바로가기라 건너뜀(docs 바로 아래의 파일만 올라갑니다)"); continue
         if ext == ".md" or ext in FILES or ext in IMG:
@@ -213,9 +264,9 @@ def main():
     for p in entries:
         ext, stem = p.suffix.lower(), nfc(p.stem)
         try:
-            cover = None
+            cover, used = None, []
             if (ext == ".md" or ext in FILES) and stem in imgs:
-                COVER_USED.add(imgs[stem]); cover = "files/" + quote(put(imgs[stem]))
+                used.append(imgs[stem]); cover = "files/" + quote(put(imgs[stem]))
             if ext == ".md":
                 meta, body = parse_md(read_text_any(p))
                 title = clean_value(meta.get("title")) or stem
@@ -224,17 +275,19 @@ def main():
                 else:
                     if d: warn(f"{nfc(p.name)}: date 값 '{d}' 이 날짜 형식이 아니라 올린 날짜를 씁니다")
                     date, when = mdate(p)
-                slug = slug_of(stem)
+                slug = slug_of(p)
                 while (DIST / "posts" / f"{slug}.html").exists(): slug += "-2"
                 (DIST / "posts" / f"{slug}.html").write_text(layout(title,
                     f'<article><h1>{esc(title)}</h1><p class="meta">{esc(date)}</p>'
-                    + safe_html(markdown.markdown(link_files(body), extensions=["extra", "fenced_code", "toc"])) + "</article>", 1), encoding="utf-8")
+                    + link_files(safe_html(markdown.markdown(body, extensions=["extra", "fenced_code", "toc"]))) + "</article>", 1), encoding="utf-8")
                 items.append(dict(title=title, date=date, when=when, href=f"posts/{quote(slug)}.html", tag="글",
-                                  summary=clean_value(meta.get("summary")), cover=safe_cover(meta.get("cover")) or cover))
+                                  summary=clean_value(meta.get("summary")), cover=safe_cover(meta.get("cover"), used) or cover))
+                COVER_USED.update(used)
             elif ext in FILES:
                 date, when = mdate(p)
                 items.append(dict(title=stem, date=date, when=when, href="files/" + quote(OUT[p]),
                                   tag=ext[1:].upper(), summary="", cover=cover))
+                COVER_USED.update(used)
         except Exception as e:   # 문서 하나가 문제여도 사이트 전체는 만듭니다
             warn(f"{nfc(p.name)}: 처리 중 오류로 건너뜀 ({type(e).__name__}: {e})")
     # 짝이 없는 그림 파일은 그림 카드로 보여 줍니다(눌러서 크게 보기)
@@ -255,7 +308,12 @@ def main():
     empty = '' if cards else '<p class="meta">아직 문서가 없습니다. docs/ 폴더에 파일을 넣어 주세요.</p>'
     (DIST / "index.html").write_text(layout(cfg["title"], f'<div class="grid">{"".join(cards)}</div>{empty}'), encoding="utf-8")
     (DIST / ".nojekyll").write_text("")
+    st = "".join(f"<li>{esc(w)}</li>" for w in WARN) or "<li>문제 없음</li>"
+    (DIST / "status.html").write_text(layout("빌드 상태", f"<article><h1>빌드 상태</h1><p class=\"meta\">건너뛰었거나 확인이 필요한 문서 목록입니다.</p><ul>{st}</ul></article>"), encoding="utf-8")
     print(f"완료: 카드 {len(items)}개 → {DIST}" + (f" (주의 {len(WARN)}건: 위 '주의' 줄을 확인하세요)" if WARN else ""))
 
 if __name__ == "__main__":
     main()
+    if DOCS.exists() and not (DIST / "index.html").read_text(encoding="utf-8").count('class="card"') and any(
+            q.is_file() and not q.is_symlink() and q.suffix.lower() in FILES | IMG | {".md"} for q in DOCS.iterdir()):
+        print("오류: 올릴 문서가 있는데 카드가 하나도 만들어지지 않아 빈 사이트를 올리지 않도록 멈춥니다."); sys.exit(1)

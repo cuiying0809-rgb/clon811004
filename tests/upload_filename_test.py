@@ -70,6 +70,24 @@ md("따옴표표지.md", "---\ntitle: 따옴표 표지\ncover: \"표지그림.pn
 os.symlink(T / "없는곳", D / "깨진.pdf")                                         # 깨진 바로가기
 (T / "outside.txt").write_text("사이트 밖 비밀"); os.symlink(T / "outside.txt", D / "바로가기.txt")   # 밖을 가리키는 바로가기
 
+# ---- F. 2차 독립 시험에서 찾은 문제 ----
+md("cp949글.md", "---\ntitle: 한국어 제목 보고서\n---\n오늘의 말씀 본문입니다", enc="cp949")
+md("cp949짧은글.md", "삼성전자 결과 보고\n짧은 한국어 문서", enc="cp949")
+md("big5글.md", "---\ntitle: 繁體中文標題內容\n---\n今天的內容是這樣的", enc="big5")
+md("sjis글.md", "---\ntitle: 日本語のタイトルです\n---\n今日の内容はこれです", enc="shift_jis")
+(D / "알수없음.md").write_bytes(b"\x81\x82\x83\x84\xfd\xfe\xff\x80")            # 판별 불가 → 깨진 글 공개 금지(건너뜀)
+(D / "코드글.md").write_text("---\ntitle: 코드글\n---\n```\n![](사진.png)\n[문서](보고서.pdf)\n```\n\n`[인라인](사진.png)`\n", encoding="utf-8")
+(D / "링크모양.md").write_text("---\ntitle: 링크모양\n---\n![제목](사진.png \"그림 제목\")\n\n![점](./사진.png)\n\n[쪽](보고서.pdf#page=2)\n\n![대문자](사진.PNG)\n\n[참조][r]\n\n[r]: 보고서.pdf\n\n<img src=\"사진.png\">\n", encoding="utf-8")
+mk("F-junk", "~$워드잠금.docx", card=False); mk("F-junk", ".DS_Store", card=False); mk("F-junk", "Thumbs.db", card=False)
+md("가" * 84 + ".md", "---\ntitle: 아주 긴 이름의 글\n---\n본문")
+(D / "앞빈줄.md").write_text("\n\n---\ntitle: 앞빈줄 제목\n---\n본문", encoding="utf-8")
+(D / "끝줄바꿈없음.md").write_text("---\ntitle: 끝줄바꿈없음 제목\n---", encoding="utf-8")
+md("날짜숫자.md", "---\ntitle: 숫자날짜\ndate: 20260101\n---\nx")
+mk("F-flag", "🏴󠁧󠁢󠁥󠁮󠁧󠁿 영국.pdf"); GLYPH["🏴󠁧󠁢󠁥󠁮󠁧󠁿 영국.pdf"] = "🏴󠁧󠁢󠁥󠁮󠁧󠁿"
+mk("F-punct", "(주)회사.pdf"); mk("F-punct", "“인용”.pdf"); GLYPH["(주)회사.pdf"] = "주"; GLYPH["“인용”.pdf"] = "인"
+(D / "고아.md").write_bytes(b"\xff\xfe\x00"); (D / "고아.jpg").write_bytes(b"\xff\xd8orphan")   # 망가진 글 + 같은 이름 그림
+md("A.md", "대문자 확장자 글 소문자"); (D / "a.MD").write_text("대문자 확장자 글 대문자", encoding="utf-8")
+
 # git 저장소로 만들어 '올린 날짜' 경로까지 시험
 env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
            GIT_AUTHOR_DATE="2020-01-02T03:04:05", GIT_COMMITTER_DATE="2020-01-02T03:04:05")
@@ -104,8 +122,12 @@ else:
         hit = bodies.get(data, [])
         check(cid, bool(hit) and all(s == 200 for s in hit), f"{name[:18]}… 링크 {len(hit)}개 열림")
     # 카드 수(정확히)
+    EXPECT_POSTS = 28   # 시험 입력의 글(.md) 중 올라가야 하는 개수(알수없음.md·고아.md 는 건너뜀)
+    EXPECT_IMG = 5      # 그림 카드: 짝없는그림, 두장.jpg, 두장.png, 사진.png, 고아.jpg (짝이 있는 封面·쌍·표지그림 제외)
     n_img_cards = sum(1 for c in cards if c[4] == "그림"); n_post = sum(1 for c in cards if c[4] == "글")
-    check("D5", len(cards) == len(expect_card) + n_post + n_img_cards, f"카드 {len(cards)} = 파일 {len(expect_card)} + 글 {n_post} + 그림 {n_img_cards}")
+    check("D5a", n_post == EXPECT_POSTS, f"글 카드 {n_post}개(기대 {EXPECT_POSTS})")
+    check("D5b", n_img_cards == EXPECT_IMG, f"그림 카드 {n_img_cards}개(기대 {EXPECT_IMG}): " + ", ".join(sorted(U(c[3]) for c in cards if c[4] == "그림")))
+    check("D5", len(cards) == len(expect_card) + EXPECT_POSTS + EXPECT_IMG, f"카드 {len(cards)} = 파일 {len(expect_card)} + 글 {EXPECT_POSTS} + 그림 {EXPECT_IMG}")
     # D1/D2: 제목·첫 글자
     bad = [U(t) for _, _, th, t, _, _ in cards if not unicodedata.is_normalized("NFC", U(t + th))]
     check("D1", not bad, f"비정규 {len(bad)}개")
@@ -167,10 +189,39 @@ else:
     check("E13", all(k in out for k in ("옛문서.doc", "압축.zip", "폴더.pdf", "깨진.pdf", "바로가기.txt")), "건너뛴 파일을 빌드 로그로 알림")
     # E14 글 주소 안정성: 충돌하는 새 글을 추가해도 기존 글 주소가 안 바뀜
     before = {U(c[3]): c[0] for c in cards if c[4] == "글"}
-    md("가 나 다.md", "새 글"); md("가나.md", "새 글2")
+    md("가 나 다.md", "새 글"); md("가나.md", "새 글2"); md("a-2.md", "새 글3"); md("a b.md", "새 글4")
     r2, _ = build(); idx2 = (dist / "index.html").read_text(encoding="utf-8")
     after = {U(m[3]): m[0] for m in re.findall(r'<a class="card" href="([^"]*)" data-s="([^"]*)"><div class="thumb">(.*?)</div><div class="body"><h3>(.*?)</h3><div class="meta"><span class="tag">(.*?)</span>', idx2, re.S) if m[4] == "글"}
     check("E14", r2.returncode == 0 and all(after.get(k) == v for k, v in before.items()), "새 글을 올려도 기존 글 주소가 그대로")
+    # F 새 항목
+    F = lambda t: next((c for c in cards if U(c[3]) == t), None)
+    check("F1", F("한국어 제목 보고서") is not None, "CP949 한국어 글이 깨지지 않음")
+    check("F1b", any("삼성전자" in a for a in arts.values()) or any(U(c[3]) == "cp949짧은글" for c in cards), "짧은 CP949 글")
+    check("F2", F("繁體中文標題內容") is not None, "Big5 번체 글")
+    check("F3", F("日本語のタイトルです") is not None, "Shift-JIS 일본어 글")
+    check("F4", F("알수없음") is None and not any(c[4] == "글" and U(c[3]) == "고아" for c in cards) and not any("�" in U(c[3]) for c in cards), "판별 불가·망가진 글은 건너뜀(깨진 제목 없음)")
+    check("F4b", any(U(c[3]) == "고아" and c[4] == "그림" for c in cards), "망가진 글의 표지 그림은 그림 카드로 살아남음")
+    st = (dist / "status.html").read_text(encoding="utf-8") if (dist / "status.html").exists() else ""
+    check("F5", "알수없음.md" in st and "고아.md" in st, "status.html 에 건너뛴 글 기록")
+    code = [h for h in post_links if U(next(c[3] for c in cards if c[0] == h)) == "코드글"]
+    cg = arts[code[0]] if code else ""
+    check("F6", bool(code) and "../files/" not in cg and "사진.png" in cg, "코드 블록 속 예시는 링크로 바꾸지 않음")
+    lm = [h for h in post_links if U(next(c[3] for c in cards if c[0] == h)) == "링크모양"]
+    lp = arts[lm[0]] if lm else ""
+    ls = re.findall(r'(?:src|href)="(\.\./files/[^"]*)"', lp)
+    check("F7", bool(lm) and len(ls) == 6 and all(fetch(l, urljoin(base, lm[0]))[0] == 200 for l in ls), f"제목·./·#쪽·대문자·참조형·raw img 링크 {len(ls)}/6 열림")
+    junk = [x for x in files_out if x in ("~$워드잠금.docx", ".DS_Store", "Thumbs.db")]
+    check("F8", not junk and not any("~$" in U(c[3]) for c in cards), "워드 잠금·운영체제 임시 파일 제외")
+    check("F9", any(U(c[3]) == "아주 긴 이름의 글" for c in cards), "아주 긴 이름(84자)의 글")
+    check("F10", F("앞빈줄 제목") is not None and F("끝줄바꿈없음 제목") is not None, "앞 빈 줄·끝 줄바꿈 없는 front-matter")
+    check("F11", (F("숫자날짜") or [0]*6)[5] == "2020-01-02", "date: 20260101 은 날짜로 안 받고 올린 날짜 사용")
+    # F13 빈 사이트 방지: 올릴 문서가 있는데 카드가 0개면 빌드 실패(종료코드 1), 일부만 실패하면 계속(0)
+    for name, files, want in (("bad_only", {"x.md": b"\x81\x82\x83\x84\xfd\xfe\xff\x80"}, 1), ("mixed", {"x.md": b"\x81\x82\x83\x84\xfd\xfe\xff\x80", "ok.txt": b"ok"}, 0)):
+        t2 = Path(tempfile.mkdtemp(prefix="blogtest2_")); (t2 / "docs").mkdir()
+        for f in ("build.py", "site.json", "requirements.txt"): shutil.copy(SRC / f, t2 / f)
+        for fn, data in files.items(): (t2 / "docs" / fn).write_bytes(data)
+        rc = subprocess.run([sys.executable, "build.py"], cwd=t2, capture_output=True, text=True).returncode
+        check("F13-" + name, rc == want, f"종료코드 {rc}(기대 {want})")
     srv.shutdown()
     json.dump({"dist": str(dist)}, open(T / "t.json", "w"))
 
