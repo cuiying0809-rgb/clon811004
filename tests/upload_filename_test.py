@@ -17,7 +17,12 @@ nfc = lambda s: unicodedata.normalize("NFC", s)
 expect_card, expect_none, res = {}, [], []
 extra_cards = 0   # 글·그림 카드 등 파일이 아닌 카드 수
 
-def check(cid, ok, msg=""): res.append((cid, bool(ok), msg))
+def safe(m):
+    """파일 이름에 줄바꿈·'::' 가 있어도 Actions 명령으로 읽히지 않게 한 줄로 만듭니다."""
+    return re.sub(r"[\r\n\u2028\u2029\x00-\x1f]+", " ", str(m)).replace("::", ": :")
+def safe_out(text):
+    return "\n".join((" " + ln if ln.lstrip().startswith("::") else ln) for ln in str(text).splitlines())
+def check(cid, ok, msg=""): res.append((cid, bool(ok), safe(msg)))
 def mk(cid, name, body=None, card=True):
     data = body.encode() if isinstance(body, str) else body if body is not None else f"내용-{cid}-{name}".encode()
     (D / name).write_bytes(data)
@@ -76,7 +81,7 @@ md("cp949짧은글.md", "삼성전자 결과 보고\n짧은 한국어 문서", e
 md("big5글.md", "---\ntitle: 繁體中文標題內容\n---\n今天的內容是這樣的", enc="big5")
 md("sjis글.md", "---\ntitle: 日本語のタイトルです\n---\n今日の内容はこれです", enc="shift_jis")
 (D / "알수없음.md").write_bytes(b"\x81\x82\x83\x84\xfd\xfe\xff\x80")            # 판별 불가 → 깨진 글 공개 금지(건너뜀)
-(D / "코드글.md").write_text("---\ntitle: 코드글\n---\n```\n![](사진.png)\n[문서](보고서.pdf)\n```\n\n`[인라인](사진.png)`\n", encoding="utf-8")
+(D / "코드글.md").write_text("---\ntitle: 코드글\n---\n```\n![](사진.png)\n[문서](보고서.pdf)\n<img src=\"사진.png\">\n```\n\n`[인라인](사진.png)` 그리고 `<a href=\"보고서.pdf\">`\n", encoding="utf-8")
 (D / "링크모양.md").write_text("---\ntitle: 링크모양\n---\n![제목](사진.png \"그림 제목\")\n\n![점](./사진.png)\n\n[쪽](보고서.pdf#page=2)\n\n![대문자](사진.PNG)\n\n[참조][r]\n\n[r]: 보고서.pdf\n\n<img src=\"사진.png\">\n", encoding="utf-8")
 mk("F-junk", "~$워드잠금.docx", card=False); mk("F-junk", ".DS_Store", card=False); mk("F-junk", "Thumbs.db", card=False)
 md("가" * 84 + ".md", "---\ntitle: 아주 긴 이름의 글\n---\n본문")
@@ -112,7 +117,7 @@ def build():
 r, sec = build()
 check("D4", r.returncode == 0, f"{sec:.1f}초 / {(r.stdout.strip().splitlines() or [r.stderr[-200:]])[-1]}")
 if r.returncode != 0:
-    print(r.stdout, r.stderr)
+    print(safe_out(r.stdout), safe_out(r.stderr))
 else:
     dist = T / "dist"; idx = (dist / "index.html").read_text(encoding="utf-8")
     cards = re.findall(r'<a class="card" href="([^"]*)" data-s="([^"]*)"><div class="thumb">(.*?)</div><div class="body"><h3>(.*?)</h3><div class="meta"><span class="tag">(.*?)</span>([^<]*)</div></div></a>', idx, re.S)
@@ -227,7 +232,7 @@ else:
     check("F10", F("앞빈줄 제목") is not None and F("끝줄바꿈없음 제목") is not None, "앞 빈 줄·끝 줄바꿈 없는 front-matter")
     check("F11", (F("숫자날짜") or [0]*6)[5] == "2020-01-02", "date: 20260101 은 날짜로 안 받고 올린 날짜 사용")
     # F13 빈 사이트 방지: 올릴 문서가 있는데 카드가 0개면 빌드 실패(종료코드 1), 일부만 실패하면 계속(0)
-    for name, files, want in (("bad_only", {"x.md": b"\x81\x82\x83\x84\xfd\xfe\xff\x80"}, 1), ("mixed", {"x.md": b"\x81\x82\x83\x84\xfd\xfe\xff\x80", "ok.txt": b"ok"}, 0)):
+    for name, files, want in (("bad_only", {"x.md": b"\x81\x82\x83\x84\xfd\xfe\xff\x80"}, 1), ("mixed", {"x.md": b"\x81\x82\x83\x84\xfd\xfe\xff\x80", "ok.txt": b"ok"}, 0), ("junk_only", {"~$a.docx": b"x", "._b.pdf": b"y"}, 0)):
         t2 = Path(tempfile.mkdtemp(prefix="blogtest2_")); (t2 / "docs").mkdir()
         for f in ("build.py", "site.json", "requirements.txt"): shutil.copy(SRC / f, t2 / f)
         for fn, data in files.items(): (t2 / "docs" / fn).write_bytes(data)

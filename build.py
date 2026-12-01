@@ -186,6 +186,11 @@ def first_glyph(t):
             break
     return t[i:j]
 
+def is_junk(name):
+    """워드·편집기·운영체제가 만드는 임시 파일(올리지 않고, 빈 사이트 판정에도 세지 않음)."""
+    n = nfc(name)
+    return n.startswith(("~$", ".~lock.", "._")) or n.casefold() in (".ds_store", "thumbs.db", "desktop.ini")
+
 def clean_value(v):
     return nfc((v or "").strip().strip("\"'").strip())
 
@@ -238,7 +243,8 @@ def link_files(page_html):
         name = lower.get(key)
         if not name: return m.group(0)
         return f'{m.group(1)}="{html.escape("../files/" + quote(name))}{sep}{html.escape(frag)}"'
-    return ATTR.sub(fix, page_html)
+    parts = re.split(r"(<pre\b.*?</pre>|<code\b.*?</code>)", page_html, flags=re.S | re.I)
+    return "".join(seg if i % 2 else ATTR.sub(fix, seg) for i, seg in enumerate(parts))
 
 def safe_cover(name, used=None):
     """front-matter cover 는 docs/ 안의 그림 파일 이름만 받습니다(바깥 주소·경로 이동 차단)."""
@@ -278,7 +284,7 @@ def main():
     entries = []
     for p in sorted(DOCS.iterdir(), key=lambda q: nfc(q.name)):
         ext = p.suffix.lower()
-        if nfc(p.name).startswith(("~$", ".~lock.", "._")) or nfc(p.name) in (".DS_Store", "Thumbs.db", "desktop.ini"):
+        if is_junk(p.name):
             continue                                  # 워드·편집기·운영체제가 만드는 임시 파일
         if p.is_symlink() or not p.is_file():
             warn(f"{nfc(p.name)}: 폴더·바로가기라 건너뜀(docs 바로 아래의 파일만 올라갑니다)"); continue
@@ -351,5 +357,5 @@ def main():
 if __name__ == "__main__":
     main()
     if DOCS.exists() and not (DIST / "index.html").read_text(encoding="utf-8").count('class="card"') and any(
-            q.is_file() and not q.is_symlink() and q.suffix.lower() in FILES | IMG | {".md"} for q in DOCS.iterdir()):
+            q.is_file() and not q.is_symlink() and not is_junk(q.name) and q.suffix.lower() in FILES | IMG | {".md"} for q in DOCS.iterdir()):
         print("오류: 올릴 문서가 있는데 카드가 하나도 만들어지지 않아 빈 사이트를 올리지 않도록 멈춥니다."); sys.exit(1)
