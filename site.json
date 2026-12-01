@@ -1,0 +1,9 @@
+{
+  "title": "내 문서 블로그",
+  "subtitle": "문서를 올리면 링크로 열립니다",
+  "menu": [
+    {"name": "홈", "href": "index.html"}
+  ],
+  "footer": "© 내 문서 블로그",
+  "base_url": ""
+}
