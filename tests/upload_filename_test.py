@@ -21,7 +21,7 @@ def safe(m):
     """파일 이름에 줄바꿈·'::' 가 있어도 Actions 명령으로 읽히지 않게 한 줄로 만듭니다."""
     return re.sub(r"[\r\n\u2028\u2029\x00-\x1f]+", " ", str(m)).replace("::", ": :")
 def safe_out(text):
-    return "\n".join((" " + ln if ln.lstrip().startswith("::") else ln) for ln in str(text).splitlines())
+    return "\n".join(safe(ln) for ln in str(text).splitlines())
 def check(cid, ok, msg=""): res.append((cid, bool(ok), safe(msg)))
 def mk(cid, name, body=None, card=True):
     data = body.encode() if isinstance(body, str) else body if body is not None else f"내용-{cid}-{name}".encode()
